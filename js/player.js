@@ -22,6 +22,8 @@
     clearInterval(st.timer); clearTimeout(st.hideT);
     window.removeEventListener('message', st.onMsg || function () {});
     window.removeEventListener('blur', st.onBlur || function () {});
+    if (st.onUnload) window.removeEventListener('beforeunload', st.onUnload);
+    if (st.oldOpen) window.open = st.oldOpen;
     var el = $('#player'); if (el) el.parentNode.removeChild(el);
     var done = st.onClose; st = null; Nav.handler = null;
     if (done) done();
@@ -189,8 +191,10 @@
     if (!url) { toast(t('playFail')); return; }
     var root = document.createElement('div');
     root.id = 'player';
-    // sandbox: no popups and no top-level navigation, so ads cannot open windows or take over the app.
-    root.innerHTML = '<iframe id="vaFrame" src="' + esc(url) + '" allow="autoplay; fullscreen; encrypted-media" sandbox="allow-scripts allow-same-origin allow-presentation" referrerpolicy="origin"></iframe>' +
+    // No sandbox: the provider refuses to load in a sandboxed frame (same as the phone WebView, which also runs it
+    // unsandboxed). Guards instead: no referrer details beyond the origin, the PLAYER_EVENT origin check below,
+    // and a beforeunload guard so an ad cannot navigate the whole app away while the player is open.
+    root.innerHTML = '<iframe id="vaFrame" src="' + esc(url) + '" allow="autoplay; fullscreen; encrypted-media" allowfullscreen referrerpolicy="origin"></iframe>' +
       '<button class="va-back f" id="vaBack">' + ICON.arrow + '<span>' + esc(t('back')) + '</span></button>';
     document.body.appendChild(root);
     ctx.source = { vidapi: true };
@@ -204,6 +208,11 @@
       if (d.data.player_status === 'paused' || d.data.player_status === 'ended') save(true);
     };
     window.addEventListener('message', st.onMsg);
+    // Ad guard: if anything tries to navigate the top page away while VidAPI is open, ask to stay.
+    st.onUnload = function (e) { e.preventDefault(); e.returnValue = ''; return ''; };
+    window.addEventListener('beforeunload', st.onUnload);
+    // Our own page never opens windows; block window.open here so nothing in our frame can spawn one.
+    st.oldOpen = window.open; window.open = function () { return null; };
     // If the pointer clicks into the player, the iframe takes key focus (and the Back key with it).
     // Take focus back after a moment so Back keeps working.
     st.onBlur = function () { setTimeout(function () { try { window.focus(); } catch (e) {} }, 2500); };

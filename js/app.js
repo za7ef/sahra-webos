@@ -2,7 +2,7 @@
 // (right in Arabic) with Home / Search / My List / Add-ons / Settings, a full-width hero and poster rows,
 // a title page with seasons and episodes, and a sources list before playback.
 (function () {
-  var APP_VERSION = '1.0.1';
+  var APP_VERSION = '1.0.2';
   var app = document.getElementById('app');
   var stack = [];
   var A = Sync.assign;
