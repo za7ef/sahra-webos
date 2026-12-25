@@ -2,6 +2,7 @@
 // Saved in localStorage; merged with the cloud copy when signed in. TV-only preferences live in a separate key and
 // are never synced.
 (function () {
+  bootStep('3 store.js');
   var A = Sync.assign;
   var KEY = 'sahra-tv:v1', TVKEY = 'sahra-tv:prefs';
   var MAX_PROGRESS = 150, MAX_WATCHED = 1500;

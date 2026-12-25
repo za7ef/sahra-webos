@@ -1,6 +1,7 @@
 // Small helpers shared by every screen. Everything that comes from an add-on or the network is escaped
 // before it reaches innerHTML (esc) and image/stream URLs must be http(s) (safeUrl).
 (function () {
+  bootStep('2 util.js');
   // flex gap (Chromium 84+) — webOS 6 (Chromium 79) lacks it; CSS falls back to margins under html.nogap
   (function () { var d = document.createElement('div'); d.style.cssText = 'display:flex;flex-direction:column;row-gap:1px;position:absolute'; d.appendChild(document.createElement('div')); d.appendChild(document.createElement('div')); document.documentElement.appendChild(d); if (d.scrollHeight !== 1) document.documentElement.className += ' nogap'; d.parentNode.removeChild(d); })();
   window.esc = function (s) {

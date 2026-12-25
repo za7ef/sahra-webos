@@ -2,7 +2,7 @@
 // (right in Arabic) with Home / Search / My List / Add-ons / Settings, a full-width hero and poster rows,
 // a title page with seasons and episodes, and a sources list before playback.
 (function () {
-  var APP_VERSION = '1.0.0';
+  var APP_VERSION = '1.0.1';
   var app = document.getElementById('app');
   var stack = [];
   var A = Sync.assign;
@@ -446,11 +446,12 @@
   window.App = { go: go, modalList: modalList, render: render };
 
   // ---------- start: short splash, then "who's watching" ----------
+  bootStep('5 app.js');
   app.innerHTML = '<div class="splash">' + LOGO + '<div class="word">' + esc(t('appName')) + '</div></div>';
   var start = (location.hash.match(/screen=(\w+)/) || [])[1]; // used only by the headless screenshot script
-  setTimeout(function () {
+  setTimeout(function () { try {
     if (start && start !== 'profiles') { Store.selectProfile(Store.get().profiles[0].id); stack = [{ name: start, params: {} }]; }
     else stack = [{ name: 'profiles', params: {} }];
-    render();
-  }, start ? 0 : 1600);
+    render(); bootStep('6 render ok');
+  } catch (e) { bootFail('render', e); } }, start ? 0 : 1600);
 })();
