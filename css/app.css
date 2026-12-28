@@ -271,3 +271,4 @@ small.warn { color: #FFB020; border-color: #FFB020; }
 .nogap .pbtn > * { margin: 6px; }
 .nogap .va-back > * { margin: 6px; }
 .meta-line span, .t-desc, .hero-body p, .src span, .ep-t, .cap, .wide-txt { unicode-bidi: plaintext; }
+#eUi .pl-top { top: 130px; }
