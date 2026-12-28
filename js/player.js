@@ -185,42 +185,155 @@
   }
 
   // ---- VidAPI embed ----
-  Player.playVidApi = function (ctx, onClose) {
+  // Embedded web player (VidAPI / Vidora / BingeAPI / Viduki). The URL is built by Addons.EMBEDS.
+  Player.playEmbed = function (prov, ctx, onClose) {
     if (st) close();
-    var url = Addons.vidApiUrl({ type: ctx.type, id: ctx.metaId, season: ctx.season, episode: ctx.episode, lang: Store.get().settings.subLang || 'ar', startAt: ctx.startAt || 0 });
+    var url = prov && prov.build({ type: ctx.type, imdb: /^tt\d+$/.test(ctx.metaId) ? ctx.metaId : null, tmdb: ctx.tmdb, season: ctx.season, episode: ctx.episode,
+      lang: Store.get().settings.subLang || 'ar', startAt: ctx.startAt || 0 });
     if (!url) { toast(t('playFail')); return; }
     var root = document.createElement('div');
     root.id = 'player';
-    // No sandbox: the provider refuses to load in a sandboxed frame (same as the phone WebView, which also runs it
-    // unsandboxed). Guards instead: no referrer details beyond the origin, the PLAYER_EVENT origin check below,
-    // and a beforeunload guard so an ad cannot navigate the whole app away while the player is open.
+    // No sandbox: these providers refuse to load in a sandboxed frame (the phone WebView runs them unsandboxed too).
+    // Guards instead: origin-checked messages, origin-only referrer, a beforeunload guard and no window.open.
     root.innerHTML = '<iframe id="vaFrame" src="' + esc(url) + '" allow="autoplay; fullscreen; encrypted-media" allowfullscreen referrerpolicy="origin"></iframe>' +
       '<button class="va-back f" id="vaBack">' + ICON.arrow + '<span>' + esc(t('back')) + '</span></button>';
     document.body.appendChild(root);
-    ctx.source = { vidapi: true };
+    ctx.source = { embed: prov.id };
     st = { ctx: ctx, pos: ctx.startAt || 0, dur: 0, onClose: onClose };
-    st.onMsg = function (e) {
-      if (!/^https:\/\/([a-z0-9-]+\.)*vaplayer\.ru$/i.test(e.origin || '')) return;
-      var d = e.data; if (typeof d === 'string') { try { d = JSON.parse(d); } catch (x) { return; } }
-      if (!d || d.type !== 'PLAYER_EVENT' || !d.data) return;
-      var pos = Number(d.data.player_progress), dur = Number(d.data.player_duration);
+    var bDur = 0, seeked = !(prov.seekCmd && ctx.startAt > 0);
+    function prog(pos, dur, status) {
+      pos = Number(pos); dur = Number(dur);
       if (pos >= 0) { st.pos = pos; if (dur > 0) st.dur = dur; save(false); }
-      if (d.data.player_status === 'paused' || d.data.player_status === 'ended') save(true);
+      if (status === 'paused' || status === 'pause' || status === 'ended' || status === 'completed') save(true);
+      if (st.embedDraw) st.embedDraw(status);
+    }
+    st.onMsg = function (e) {
+      if (!st || !prov.host.test(e.origin || '')) return;
+      var d = e.data; if (typeof d === 'string') { try { d = JSON.parse(d); } catch (x) { return; } }
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'PLAYER_EVENT' && d.data) { // VidAPI {player_*} and Vidora {event,currentTime,duration}
+        var x = d.data;
+        prog(x.player_progress != null ? x.player_progress : x.currentTime, x.player_duration != null ? x.player_duration : x.duration, x.player_status || x.event);
+        return;
+      }
+      if (d.source === 'bingeapi_player') {
+        if (d.event === 'duration' && d.info > 0) { bDur = Number(d.info); return; }
+        if (d.event === 'time') {
+          if (!seeked) { seeked = true; try { e.source.postMessage({ source: 'bingeapi_player_command', command: 'seek', value: Math.floor(ctx.startAt) }, e.origin); } catch (x2) {} }
+          prog(d.info, bDur); return;
+        }
+        if (d.event === 'pause' || d.event === 'ended' || d.event === 'play') prog(st.pos, bDur, d.event);
+        if (d.event === 'seek') prog(d.info, bDur);
+        return;
+      }
+      if (d.type === 'viduki:all-servers-failed') { toast(t('embedFail', { p: prov.name })); return; }
+      if (d.type === 'MEDIA_DATA' && d.data && typeof d.data === 'object') { // Viduki / Vidora snapshot
+        var best = null;
+        (function walk(o, depth) {
+          if (!o || typeof o !== 'object' || depth > 5) return;
+          if (o.progress && typeof o.progress === 'object' && o.progress.duration > 0) {
+            var lu = Number(o.last_updated) || 0;
+            if (!best || lu >= best.lu) best = { lu: lu, t: Number(o.progress.watched) || 0, d: Number(o.progress.duration) };
+          }
+          for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) walk(o[k], depth + 1);
+        })(d.data, 0);
+        if (best) prog(best.t, best.d);
+      }
     };
     window.addEventListener('message', st.onMsg);
-    // Ad guard: if anything tries to navigate the top page away while VidAPI is open, ask to stay.
     st.onUnload = function (e) { e.preventDefault(); e.returnValue = ''; return ''; };
     window.addEventListener('beforeunload', st.onUnload);
-    // Our own page never opens windows; block window.open here so nothing in our frame can spawn one.
     st.oldOpen = window.open; window.open = function () { return null; };
     // If the pointer clicks into the player, the iframe takes key focus (and the Back key with it).
-    // Take focus back after a moment so Back keeps working.
     st.onBlur = function () { setTimeout(function () { try { window.focus(); } catch (e) {} }, 2500); };
     window.addEventListener('blur', st.onBlur);
     $('#vaBack').onclick = close;
-    Nav.handler = function (e, kind) { if (kind === 'back') { close(); return true; } return false; };
+
+    // ---- our own D-pad bar over the embed. Cross-origin iframe controls cannot get D-pad focus, so we keep focus
+    // here and drive the player through what each provider documents:
+    //  BingeAPI: postMessage commands play/pause/toggle/seek (bingeapi.com/docs).
+    //  Vidora / VidAPI: no command API; seeking reloads the player at the new time with their documented start
+    //    parameter (startAt / resumeAt). Pause/subtitles: not available from outside.
+    //  Viduki: no command API and no start parameter; only the pointer works inside its player.
+    var canCmd = !!prov.seekCmd, canReload = prov.id === 'vidora' || prov.id === 'vidapi';
+    var playing = true, pending = null, pendT = null, hideT = null;
+    var ui = document.createElement('div'); ui.className = 'pl-ui'; ui.id = 'eUi';
+    ui.innerHTML = '<div class="pl-top"><div class="pl-title">' + esc(ctx.title) + '</div><div class="pl-sub">' + esc((ctx.subtitle ? ctx.subtitle + ' · ' : '') + prov.name) + '</div></div>' +
+      '<div class="pl-bottom">' +
+        '<div class="pl-bar f" id="eBar" dir="ltr"><div class="pl-fill" id="eFill"></div><div class="pl-knob" id="eKnob"></div></div>' +
+        '<div class="pl-times" dir="ltr"><span id="eCur">0:00</span><span id="eDur">--:--</span></div>' +
+        '<div class="pl-btns" dir="ltr">' +
+          '<button class="pbtn f" id="eB10">' + ICON.back10 + '</button>' +
+          (canCmd ? '<button class="pbtn big f" id="ePlay">' + ICON.pause + '</button>' : '') +
+          '<button class="pbtn f" id="eF10">' + ICON.fwd10 + '</button>' +
+          '<button class="pbtn wide f" id="eSubs">' + ICON.cc + '<span>' + esc(t('subtitles')) + '</span></button>' +
+        '</div></div>';
+    root.appendChild(ui);
+    function frameWin() { var f = $('#vaFrame'); return f && f.contentWindow; }
+    function cmd(command, value) { var w = frameWin(); if (w) try { w.postMessage({ source: 'bingeapi_player_command', command: command, value: value }, '*'); } catch (x) {} }
+    function draw() {
+      var pos = pending != null ? pending : st.pos, d = st.dur;
+      $('#eCur').textContent = fmtTime(pos); $('#eDur').textContent = d > 0 ? fmtTime(d) : '--:--';
+      var pc = d > 0 ? Math.max(0, Math.min(100, pos / d * 100)) : 0;
+      $('#eFill').style.width = pc + '%'; $('#eKnob').style.left = pc + '%';
+    }
+    function showUi() {
+      if (!st) return; ui.classList.add('on'); draw();
+      clearTimeout(hideT); hideT = setTimeout(hideUi, 5000);
+      var cur = Nav.current(); if (!cur || !ui.contains(cur)) Nav.focus(canCmd ? $('#ePlay') : $('#eF10'));
+    }
+    // hidden = pointer-events off, so Magic Remote clicks go straight into the provider's player
+    function hideUi() { if (!st) return; ui.classList.remove('on'); Nav.focus($('#vaBack')); }
+    function seekTo(sec) {
+      if (!canCmd && !canReload) { toast(t('embedNoCtl', { p: prov.name })); return; }
+      sec = Math.max(0, st.dur > 0 ? Math.min(st.dur - 5, sec) : sec);
+      pending = sec; draw(); clearTimeout(pendT);
+      pendT = setTimeout(function () { // short delay so repeated presses add up into one seek
+        if (!st) return; var to = pending; pending = null; st.pos = to; save(true);
+        if (canCmd) cmd('seek', Math.floor(to));
+        else { var u = prov.build({ type: ctx.type, imdb: /^tt\d+$/.test(ctx.metaId) ? ctx.metaId : null, tmdb: ctx.tmdb, season: ctx.season, episode: ctx.episode, lang: Store.get().settings.subLang || 'ar', startAt: to });
+          if (u) $('#vaFrame').src = u; }
+        draw();
+      }, 900);
+    }
+    function nudge(s) { seekTo((pending != null ? pending : st.pos) + s); showUi(); }
+    function toggle() {
+      if (!canCmd) { toast(t('embedNoPause', { p: prov.name })); return; }
+      cmd(playing ? 'pause' : 'play'); playing = !playing; $('#ePlay').innerHTML = playing ? ICON.pause : ICON.play; showUi();
+    }
+    st.embedDraw = function (status) {
+      if (status === 'pause' || status === 'paused') playing = false; else if (status === 'play' || status === 'playing') playing = true;
+      var b = $('#ePlay'); if (b) b.innerHTML = playing ? ICON.pause : ICON.play;
+      if (ui.classList.contains('on')) draw();
+    };
+    $('#eB10').onclick = function () { nudge(-10); };
+    $('#eF10').onclick = function () { nudge(10); };
+    if (canCmd) $('#ePlay').onclick = toggle;
+    $('#eSubs').onclick = function () { hideUi(); toast(t('embedSubsHint')); };
+    $('#eBar').onclick = function (ev) { // pointer click on our bar
+      if (st.dur > 0 && ev && ev.clientX != null) { var r = this.getBoundingClientRect(); seekTo((ev.clientX - r.left) / r.width * st.dur); }
+      showUi();
+    };
+    Nav.handler = function (e, kind) {
+      if (kind === 'back') { if (ui.classList.contains('on')) { hideUi(); return true; } close(); return true; }
+      var k = e.keyCode, on = ui.classList.contains('on'), cur = Nav.current();
+      if (k === 415 || k === 19 || k === 179) { if (canCmd) { if (k === 415 && playing || k === 19 && !playing) return true; toggle(); } else toast(t('embedNoPause', { p: prov.name })); return true; }
+      if (k === 417) { nudge(30); return true; }
+      if (k === 412) { nudge(-30); return true; }
+      if (k === 413) { close(); return true; }
+      if (!on) {
+        if (k === 13 || k === 40 || k === 38) { showUi(); return true; }
+        if (k === 37 || k === 39) { nudge(k === 39 ? 10 : -10); return true; } // quick ±10 without opening the bar
+        return false;
+      }
+      clearTimeout(hideT); hideT = setTimeout(hideUi, 5000);
+      if (cur && cur.id === 'eBar' && (k === 37 || k === 39)) { nudge(k === 39 ? 10 : -10); return true; }
+      if (cur && cur.id === 'eBar' && k === 13) return true;
+      return false;
+    };
     Nav.focus($('#vaBack'));
   };
+  Player.playVidApi = function (ctx, onClose) { Player.playEmbed(Addons.embedById('vidapi'), ctx, onClose); };
 
   var ICON = {
     play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',

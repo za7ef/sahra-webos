@@ -11,7 +11,7 @@
     var r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   }
-  function scope() { return $('.modal') || $('#app'); }
+  function scope() { return $('.modal') || $('#player') || $('#app'); }
   Nav.focus = function (el, noScroll) {
     if (!el) return;
     $$('.focus').forEach(function (x) { if (x !== el) x.classList.remove('focus'); });
