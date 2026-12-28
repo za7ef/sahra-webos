@@ -7,7 +7,7 @@
   var KEY = 'sahra-tv:v1', TVKEY = 'sahra-tv:prefs';
   var MAX_PROGRESS = 150, MAX_WATCHED = 1500;
   var DEFAULT_SETTINGS = { lang: 'ar', theme: 'orbit', audioLang: 'ar', subLang: 'ar', subFallback: 'en', autoSubs: true, autoNext: true, resume: true, skip: 10 };
-  var TV_DEFAULTS = { playMode: 'ask' }; // ask | addons | vidapi
+  var TV_DEFAULTS = { vidapiOn: false, lastEmbed: '' }; // VidAPI is opt-in, as on the phone
   function newest(m, max) {
     var keys = Object.keys(m); if (keys.length <= max) return m;
     var o = {}; keys.sort(function (a, b) { return (m[b].at || 0) - (m[a].at || 0); }).slice(0, max).forEach(function (k) { o[k] = m[k]; });

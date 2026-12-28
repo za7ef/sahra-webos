@@ -228,7 +228,40 @@
     return 'https://vaplayer.ru' + path + '?' + q.join('&');
   }
 
-  window.Addons = { DEFAULT_ADDONS: DEFAULT_ADDONS, OPEN_MOVIES_URL: OPEN_MOVIES_URL, normalizeUrl: normalizeUrl, installAddon: installAddon,
+  // Embedded web players, same providers and URL shapes as the phone's src/embeds.js. Each is a documented,
+  // keyless iframe player opened as-is: no extraction, no captcha/protection bypass.
+  function qs(pairs) { return pairs.filter(function (x) { return x[1] !== undefined && x[1] !== null && x[1] !== ''; }).map(function (x) { return encodeURIComponent(x[0]) + '=' + encodeURIComponent(x[1]); }).join('&'); }
+  function isTv(type) { return type === 'series' || type === 'tv'; }
+  function okId(id) { return /^(tt\d+|\d+)$/.test(String(id || '')); }
+  function epOk(s, e) { s = Number(s); e = Number(e); return s >= 1 && s % 1 === 0 && e >= 1 && e % 1 === 0; }
+  function secs(x) { x = Number(x); return x > 0 ? String(Math.floor(x)) : null; }
+  var EMBEDS = [
+    { id: 'vidora', name: 'Vidora', host: /^https:\/\/([a-z0-9-]+\.)*vidora\.ac$/i,
+      build: function (o) {
+        if (!/^\d+$/.test(String(o.tmdb || ''))) return null; // TMDB ids only
+        var path = isTv(o.type) ? (epOk(o.season, o.episode) ? '/tv/' + o.tmdb + '/' + Number(o.season) + '/' + Number(o.episode) : null) : '/movie/' + o.tmdb;
+        return path ? 'https://vidora.ac' + path + '?' + qs([['autoplay', 'true'], ['primaryColor', 'e52b24'], ['startAt', secs(o.startAt)]]) : null;
+      } },
+    { id: 'bingeapi', name: 'BingeAPI', host: /^https:\/\/([a-z0-9-]+\.)*bingeapi\.st$/i, seekCmd: true,
+      build: function (o) {
+        var id = okId(o.tmdb) ? o.tmdb : o.imdb; if (!okId(id)) return null;
+        var path = isTv(o.type) ? (epOk(o.season, o.episode) ? '/embed/tv/' + id + '/' + Number(o.season) + '/' + Number(o.episode) : null) : '/embed/movie/' + id;
+        if (!path) return null;
+        var sl = o.lang === 'ar' ? 'ara' : o.lang === 'en' ? 'eng' : null;
+        return 'https://bingeapi.st' + path + '?' + qs([['color', 'e52b24'], ['autoplay', '1'], ['sub_lang', sl], ['sub_os', sl ? '1' : null], ['resume', '0']]);
+      } },
+    { id: 'viduki', name: 'Viduki', host: /^https:\/\/(www\.)?viduki\.net$/i,
+      build: function (o) {
+        var id = okId(o.tmdb) ? o.tmdb : o.imdb; if (!okId(id)) return null;
+        var path = isTv(o.type) ? (epOk(o.season, o.episode) ? '/1/tv/' + id + '/' + Number(o.season) + '/' + Number(o.episode) : null) : '/1/movie/' + id;
+        return path ? 'https://www.viduki.net' + path + '?' + qs([['color', 'e52b24']]) : null;
+      } },
+    { id: 'vidapi', name: 'VidAPI', host: /^https:\/\/([a-z0-9-]+\.)*vaplayer\.ru$/i, optIn: true,
+      build: function (o) { return vidApiUrl({ type: o.type, id: o.imdb || o.tmdb, season: o.season, episode: o.episode, lang: o.lang, startAt: o.startAt }); } }
+  ];
+  function embedById(id) { for (var i = 0; i < EMBEDS.length; i++) if (EMBEDS[i].id === id) return EMBEDS[i]; return null; }
+
+  window.Addons = { EMBEDS: EMBEDS, embedById: embedById, DEFAULT_ADDONS: DEFAULT_ADDONS, OPEN_MOVIES_URL: OPEN_MOVIES_URL, normalizeUrl: normalizeUrl, installAddon: installAddon,
     catalogsOf: catalogsOf, fetchCatalog: fetchCatalog, search: search, getMeta: getMeta, getStreams: getStreams, getSubtitles: getSubtitles,
     getText: getText, getJSON: getJSON, streamQuality: streamQuality, allowedFor: allowedFor, vidApiUrl: vidApiUrl, supports: supports };
 })();

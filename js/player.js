@@ -185,42 +185,71 @@
   }
 
   // ---- VidAPI embed ----
-  Player.playVidApi = function (ctx, onClose) {
+  // Embedded web player (VidAPI / Vidora / BingeAPI / Viduki). The URL is built by Addons.EMBEDS.
+  Player.playEmbed = function (prov, ctx, onClose) {
     if (st) close();
-    var url = Addons.vidApiUrl({ type: ctx.type, id: ctx.metaId, season: ctx.season, episode: ctx.episode, lang: Store.get().settings.subLang || 'ar', startAt: ctx.startAt || 0 });
+    var url = prov && prov.build({ type: ctx.type, imdb: /^tt\d+$/.test(ctx.metaId) ? ctx.metaId : null, tmdb: ctx.tmdb, season: ctx.season, episode: ctx.episode,
+      lang: Store.get().settings.subLang || 'ar', startAt: ctx.startAt || 0 });
     if (!url) { toast(t('playFail')); return; }
     var root = document.createElement('div');
     root.id = 'player';
-    // No sandbox: the provider refuses to load in a sandboxed frame (same as the phone WebView, which also runs it
-    // unsandboxed). Guards instead: no referrer details beyond the origin, the PLAYER_EVENT origin check below,
-    // and a beforeunload guard so an ad cannot navigate the whole app away while the player is open.
+    // No sandbox: these providers refuse to load in a sandboxed frame (the phone WebView runs them unsandboxed too).
+    // Guards instead: origin-checked messages, origin-only referrer, a beforeunload guard and no window.open.
     root.innerHTML = '<iframe id="vaFrame" src="' + esc(url) + '" allow="autoplay; fullscreen; encrypted-media" allowfullscreen referrerpolicy="origin"></iframe>' +
       '<button class="va-back f" id="vaBack">' + ICON.arrow + '<span>' + esc(t('back')) + '</span></button>';
     document.body.appendChild(root);
-    ctx.source = { vidapi: true };
+    ctx.source = { embed: prov.id };
     st = { ctx: ctx, pos: ctx.startAt || 0, dur: 0, onClose: onClose };
-    st.onMsg = function (e) {
-      if (!/^https:\/\/([a-z0-9-]+\.)*vaplayer\.ru$/i.test(e.origin || '')) return;
-      var d = e.data; if (typeof d === 'string') { try { d = JSON.parse(d); } catch (x) { return; } }
-      if (!d || d.type !== 'PLAYER_EVENT' || !d.data) return;
-      var pos = Number(d.data.player_progress), dur = Number(d.data.player_duration);
+    var bDur = 0, seeked = !(prov.seekCmd && ctx.startAt > 0);
+    function prog(pos, dur, status) {
+      pos = Number(pos); dur = Number(dur);
       if (pos >= 0) { st.pos = pos; if (dur > 0) st.dur = dur; save(false); }
-      if (d.data.player_status === 'paused' || d.data.player_status === 'ended') save(true);
+      if (status === 'paused' || status === 'pause' || status === 'ended' || status === 'completed') save(true);
+    }
+    st.onMsg = function (e) {
+      if (!st || !prov.host.test(e.origin || '')) return;
+      var d = e.data; if (typeof d === 'string') { try { d = JSON.parse(d); } catch (x) { return; } }
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'PLAYER_EVENT' && d.data) { // VidAPI {player_*} and Vidora {event,currentTime,duration}
+        var x = d.data;
+        prog(x.player_progress != null ? x.player_progress : x.currentTime, x.player_duration != null ? x.player_duration : x.duration, x.player_status || x.event);
+        return;
+      }
+      if (d.source === 'bingeapi_player') {
+        if (d.event === 'duration' && d.info > 0) { bDur = Number(d.info); return; }
+        if (d.event === 'time') {
+          if (!seeked) { seeked = true; try { e.source.postMessage({ source: 'bingeapi_player_command', command: 'seek', value: Math.floor(ctx.startAt) }, e.origin); } catch (x2) {} }
+          prog(d.info, bDur); return;
+        }
+        if (d.event === 'pause' || d.event === 'ended') prog(st.pos, bDur, d.event);
+        return;
+      }
+      if (d.type === 'viduki:all-servers-failed') { toast(t('embedFail', { p: prov.name })); return; }
+      if (d.type === 'MEDIA_DATA' && d.data && typeof d.data === 'object') { // Viduki / Vidora snapshot
+        var best = null;
+        (function walk(o, depth) {
+          if (!o || typeof o !== 'object' || depth > 5) return;
+          if (o.progress && typeof o.progress === 'object' && o.progress.duration > 0) {
+            var lu = Number(o.last_updated) || 0;
+            if (!best || lu >= best.lu) best = { lu: lu, t: Number(o.progress.watched) || 0, d: Number(o.progress.duration) };
+          }
+          for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) walk(o[k], depth + 1);
+        })(d.data, 0);
+        if (best) prog(best.t, best.d);
+      }
     };
     window.addEventListener('message', st.onMsg);
-    // Ad guard: if anything tries to navigate the top page away while VidAPI is open, ask to stay.
     st.onUnload = function (e) { e.preventDefault(); e.returnValue = ''; return ''; };
     window.addEventListener('beforeunload', st.onUnload);
-    // Our own page never opens windows; block window.open here so nothing in our frame can spawn one.
     st.oldOpen = window.open; window.open = function () { return null; };
     // If the pointer clicks into the player, the iframe takes key focus (and the Back key with it).
-    // Take focus back after a moment so Back keeps working.
     st.onBlur = function () { setTimeout(function () { try { window.focus(); } catch (e) {} }, 2500); };
     window.addEventListener('blur', st.onBlur);
     $('#vaBack').onclick = close;
     Nav.handler = function (e, kind) { if (kind === 'back') { close(); return true; } return false; };
     Nav.focus($('#vaBack'));
   };
+  Player.playVidApi = function (ctx, onClose) { Player.playEmbed(Addons.embedById('vidapi'), ctx, onClose); };
 
   var ICON = {
     play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',

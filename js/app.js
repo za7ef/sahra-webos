@@ -2,7 +2,7 @@
 // (right in Arabic) with Home / Search / My List / Add-ons / Settings, a full-width hero and poster rows,
 // a title page with seasons and episodes, and a sources list before playback.
 (function () {
-  var APP_VERSION = '1.0.2';
+  var APP_VERSION = '1.0.3';
   var app = document.getElementById('app');
   var stack = [];
   var A = Sync.assign;
@@ -253,15 +253,14 @@
     var nextV = null;
     if (v) { var i = videos.indexOf(v); nextV = i >= 0 ? videos.slice(i + 1).filter(function (x) { return x.season > 0 || v.season === 0; })[0] : null; }
     return { metaId: m.id, type: m.type, videoId: v ? v.id : m.id, title: m.name, subtitle: v ? t('season', { n: v.season }) + ' · ' + t('episode', { n: v.episode }) + (v.name ? ' — ' + v.name : '') : '',
-      poster: m.poster, background: m.background, thumb: v ? v.thumbnail : undefined, season: v ? v.season : undefined, episode: v ? v.episode : undefined,
+      tmdb: m.moviedb_id ? String(m.moviedb_id) : (/^tmdb:\d+$/.test(m.id) ? m.id.slice(5) : undefined), poster: m.poster, background: m.background, thumb: v ? v.thumbnail : undefined, season: v ? v.season : undefined, episode: v ? v.episode : undefined,
       startAt: Store.get().settings.resume === false ? 0 : (startAt || 0),
       next: nextV ? function () { chooseAndPlay(m, nextV, 0, true); } : null };
   }
   function onPlayerClose() { var e = stack[stack.length - 1]; if (e && e.name === 'title' && e.meta) { drawTitle(e.meta, e.params); } else render(true); }
   function chooseAndPlay(m, v, startAt, auto) {
-    var ctx = ctxFor(m, v, startAt), mode = Store.tv().playMode;
-    if (mode === 'vidapi') return Player.playVidApi(ctx, onPlayerClose);
-    sourcesModal(m, v, ctx, auto);
+    // Always show the source picker first; he chooses manually.
+    sourcesModal(m, v, ctxFor(m, v, startAt), auto);
   }
   function resumeEntry(pe) {
     go('title', { type: pe.type, id: pe.metaId });
@@ -272,7 +271,13 @@
     var lastSrc = (Store.pdata().watched || {})[id];
     openModal('<div class="sheet sources"><h2>' + esc(t('sources')) + '</h2><div class="src-sub">' + esc(ctx.title + (ctx.subtitle ? ' · ' + ctx.subtitle : '')) + '</div>' +
       '<div class="src-list scroll" id="srcList"><div class="src-wait"><div class="spinner"></div>' + esc(t('fetchingSources')) + '</div></div></div>');
-    var vidapiBtn = /^tt\d+/.test(m.id) ? '<button class="src f vidapi" id="srcVa" data-k="src-va"><b>' + esc(t('vidapiSource')) + '</b><span>' + esc(t('vidapiHint')) + '</span></button>' : '';
+    var tv = Store.tv(), embCtx = { type: ctx.type, imdb: /^tt\d+$/.test(m.id) ? m.id : null, tmdb: ctx.tmdb, season: ctx.season, episode: ctx.episode, lang: 'ar' };
+    var embeds = Addons.EMBEDS.filter(function (p) { return (!p.optIn || tv.vidapiOn) && p.build(embCtx); });
+    // last used provider first (trivial "remember last choice")
+    embeds.sort(function (a, b) { return (b.id === tv.lastEmbed) - (a.id === tv.lastEmbed); });
+    var vidapiBtn = embeds.map(function (p) {
+      return '<button class="src f vidapi" data-k="emb-' + p.id + '" data-emb="' + p.id + '"><b>' + esc(p.name) + (p.id === tv.lastEmbed ? ' <small>' + esc(t('lastUsed')) + '</small>' : '') + '</b><span>' + esc(t('embedHint')) + '</span></button>';
+    }).join('');
     var draw = function (list, done) {
       var box = $('#srcList'); if (!box) return;
       var had = Nav.current() ? Nav.current().getAttribute('data-k') : null;
@@ -281,9 +286,9 @@
         var q = Addons.streamQuality(s), http = /^http:/i.test(s.url);
         return '<button class="src f" data-k="src-' + i + '" data-i="' + i + '"><b>' + esc(s.addon || '') + (q && q < 10000 ? ' · <em>' + q + 'p</em>' : '') +
           (http ? ' <small class="warn">' + esc(t('httpWarn')) + '</small>' : '') + '</b><span>' + esc(((s.name || '') + ' ' + (s.title || s.description || '')).trim().slice(0, 160)) + '</span></button>';
-      }).join('') + (done && !list.length ? '<div class="src-wait">' + esc(t('noSources')) + '</div>' : (done ? '' : '<div class="src-wait small"><div class="spinner"></div></div>'));
+      }).join('') + (done && !list.length && !vidapiBtn ? '<div class="src-wait">' + esc(t('noSources')) + '</div>' : (done ? '' : '<div class="src-wait small"><div class="spinner"></div></div>'));
       $$('.src[data-i]', box).forEach(function (b) { b.onclick = function () { var s = list[+b.getAttribute('data-i')]; closeModal(); Player.playDirect(s, ctx, onPlayerClose); }; });
-      var va = $('#srcVa'); if (va) va.onclick = function () { closeModal(); Player.playVidApi(ctx, onPlayerClose); };
+      $$('.src[data-emb]', box).forEach(function (b) { b.onclick = function () { var p = Addons.embedById(b.getAttribute('data-emb')); Store.setTv('lastEmbed', p.id); closeModal(); Player.playEmbed(p, ctx, onPlayerClose); }; });
       var k = had && $('[data-k="' + had + '"]', box); Nav.focus(k || $('.f', box));
     };
     Addons.getStreams(m.type, id, Store.get().addons, function (l) { draw(l, false); }).then(function (l) {
@@ -362,7 +367,7 @@
            : '<button class="btn primary f" id="sIn" data-k="sin">' + esc(t('signIn')) + '</button>') +
         '<button class="btn glass f" id="sProf" data-k="sprof">' + esc(t('switchProfile')) + '</button></div>' +
       '<h3>' + esc(t('secPlayback')) + '</h3><div class="set-box">' +
-        item('playMode', t('playMode'), t('mode_' + tv.playMode)) +
+        item('vidapiOn', t('vidapiOpt'), tv.vidapiOn ? t('on') : t('off')) +
         item('subLang', t('subLang'), langName(s.subLang)) + item('subFallback', t('subFallback'), langName(s.subFallback)) +
         item('autoSubs', t('autoSubs'), s.autoSubs ? t('on') : t('off')) + item('autoNext', t('autoNext'), s.autoNext ? t('on') : t('off')) +
         item('resume', t('resumeOpt'), s.resume !== false ? t('on') : t('off')) + '</div>' +
@@ -378,7 +383,7 @@
         var k = b.getAttribute('data-set');
         if (k === 'autoSubs' || k === 'autoNext') { Store.setSetting(k, !s[k]); return reopen(k); }
         if (k === 'resume') { Store.setSetting(k, s.resume === false); return reopen(k); }
-        if (k === 'playMode') return modalList(t('playMode'), ['ask', 'addons', 'vidapi'].map(function (x) { return { label: t('mode_' + x), on: tv.playMode === x, run: function () { Store.setTv('playMode', x); reopen(k); } }; }));
+        if (k === 'vidapiOn') { Store.setTv('vidapiOn', !tv.vidapiOn); return reopen(k); }
         if (k === 'lang') return modalList(t('appLang'), [['ar', 'العربية'], ['en', 'English']].map(function (x) { return { label: x[1], on: s.lang === x[0], run: function () { Store.setSetting('lang', x[0]); reopen(k); } }; }));
         modalList(t(k), CONTENT_LANGS.map(function (x) { return { label: x[1], on: s[k] === x[0], run: function () { Store.setSetting(k, x[0]); reopen(k); } }; }));
       };
